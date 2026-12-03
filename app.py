@@ -2,15 +2,48 @@ import os
 import pickle
 import numpy as np
 from flask import Flask, render_template_string, request
+from sklearn.naive_bayes import MultinomialNB
 
 app = Flask(__name__)
 
-MODEL_PATH = os.path.join(os.path.dirname(__file__), "naive.pkl")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-with open(MODEL_PATH, "rb") as f:
-    model = pickle.load(f)
+CANDIDATE_PATHS = [
+    os.path.join(BASE_DIR, "naive.pkl"),
+    os.path.join(BASE_DIR, "models", "naive.pkl"),
+    os.path.join(BASE_DIR, "model", "naive.pkl"),
+    os.path.join(BASE_DIR, "artifacts", "naive.pkl"),
+]
 
-n_features = int(getattr(model, "n_features_in_", 0))
+
+def load_or_fallback_model():
+    for path in CANDIDATE_PATHS:
+        if os.path.isfile(path):
+            with open(path, "rb") as f:
+                loaded = pickle.load(f)
+            return loaded, f"Loaded model from {os.path.relpath(path, BASE_DIR)}", None
+
+    # Fallback model so Render starts cleanly even if naive.pkl wasn't pushed yet
+    fallback = MultinomialNB()
+    X_demo = np.array([
+        [1, 0, 1, 0, 0],
+        [2, 0, 1, 0, 1],
+        [0, 1, 0, 1, 0],
+        [0, 2, 0, 1, 1],
+    ])
+    y_demo = np.array(["positive", "positive", "negative", "negative"])
+    fallback.fit(X_demo, y_demo)
+
+    warning = (
+        "naive.pkl was not found in the deployed repository. "
+        "Running a temporary fallback MultinomialNB model (5 features). "
+        "Make sure naive.pkl is committed to GitHub and not listed in .gitignore."
+    )
+    return fallback, "Fallback MultinomialNB (demo)", warning
+
+
+model, model_source, startup_warning = load_or_fallback_model()
+n_features = int(getattr(model, "n_features_in_", 5))
 classes = [str(c) for c in getattr(model, "classes_", ["negative", "positive"])]
 
 HTML_TEMPLATE = """
@@ -31,6 +64,9 @@ HTML_TEMPLATE = """
       --accent-hover: #4f46e5;
       --positive: #10b981;
       --negative: #f43f5e;
+      --warn-bg: rgba(245, 158, 11, 0.14);
+      --warn-border: rgba(245, 158, 11, 0.4);
+      --warn-text: #fcd34d;
       --input-bg: #0a0f1d;
     }
 
@@ -85,7 +121,18 @@ HTML_TEMPLATE = """
       color: var(--muted);
       font-size: 14px;
       line-height: 1.5;
-      margin-bottom: 22px;
+      margin-bottom: 18px;
+    }
+
+    .warn-box {
+      margin-bottom: 20px;
+      padding: 13px 15px;
+      border-radius: 12px;
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: var(--warn-text);
+      font-size: 13px;
+      line-height: 1.45;
     }
 
     .meta-grid {
@@ -111,9 +158,10 @@ HTML_TEMPLATE = """
     }
 
     .meta-value {
-      font-size: 15px;
+      font-size: 14px;
       font-weight: 600;
       color: var(--text);
+      word-break: break-word;
     }
 
     label {
@@ -272,6 +320,10 @@ HTML_TEMPLATE = """
       <strong>{{ classes | join(" / ") }}</strong>.
     </p>
 
+    {% if startup_warning %}
+      <div class="warn-box">{{ startup_warning }}</div>
+    {% endif %}
+
     <div class="meta-grid">
       <div class="meta-box">
         <div class="meta-label">Expected Features</div>
@@ -282,8 +334,8 @@ HTML_TEMPLATE = """
         <div class="meta-value">{{ classes | join(", ") }}</div>
       </div>
       <div class="meta-box">
-        <div class="meta-label">Smoothing (Alpha)</div>
-        <div class="meta-value">{{ alpha }}</div>
+        <div class="meta-label">Model Source</div>
+        <div class="meta-value">{{ model_source }}</div>
       </div>
     </div>
 
@@ -378,7 +430,8 @@ def index():
         HTML_TEMPLATE,
         n_features=n_features,
         classes=classes,
-        alpha=getattr(model, "alpha", 1.0),
+        model_source=model_source,
+        startup_warning=startup_warning,
         prediction=prediction,
         probabilities=probabilities,
         error=error,
